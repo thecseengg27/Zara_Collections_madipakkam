@@ -1,0 +1,75 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Global Safety Net (Zero-Trust Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+    
+    // Global Auth and ID Helper Functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function isValidId(id) {
+      return id is string && id.size() <= 128;
+    }
+    
+    function incoming() {
+      return request.resource.data;
+    }
+    
+    function existing() {
+      return resource.data;
+    }
+    
+    // Precise validation helper for a Product document
+    function isValidProduct(data) {
+      return data.name is string && data.name.size() > 0 && data.name.size() <= 200
+          && data.description is string && data.description.size() > 0 && data.description.size() <= 4000
+          && (data.mrp is int || data.mrp is float)
+          && (data.sellingPrice is int || data.sellingPrice is float)
+          && (data.discount is int || data.discount is float)
+          && data.category is string && (data.category == 'Women' || data.category == 'Jewellery' || data.category == 'Accessories' || data.category == 'Cosmetics')
+          && data.subCategory is string && data.subCategory.size() > 0 && data.subCategory.size() <= 100
+          && data.images is list && data.images.size() <= 10
+          && data.stock is int
+          && data.isNewArrival is bool
+          && data.isFeatured is bool
+          && data.isPublished is bool
+          && (!('sizes' in data) || (data.sizes is list && data.sizes.size() <= 20))
+          && data.createdAt is int;
+    }
+    
+    match /products/{productId} {
+      // Allow reading products if they are published OR if the user is authenticated (admin)
+      allow get, list: if (
+        resource == null || 
+        resource.data.isPublished == true || 
+        isSignedIn()
+      );
+      
+      // Allow creation of products strictly by authenticated users matching the strict validation schema
+      allow create: if (
+        isSignedIn() && 
+        isValidId(productId) && 
+        isValidProduct(incoming())
+      );
+      
+      // Allow update of products strictly by authenticated users, ensuring createdAt is immutable
+      allow update: if (
+        isSignedIn() && 
+        isValidId(productId) && 
+        isValidProduct(incoming()) &&
+        incoming().createdAt == existing().createdAt
+      );
+      
+      // Allow deletion strictly by authenticated users
+      allow delete: if (
+        isSignedIn() && 
+        isValidId(productId)
+      );
+    }
+  }
+}

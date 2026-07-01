@@ -1,0 +1,60 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@300;400;500&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --color-cream: #faf7f2;
+  --color-cream-dark: #f3ede2;
+  --color-cream-light: #fefdfb;
+  --color-onion: #7c3545;
+  --color-onion-dark: #632835;
+  --color-onion-light: #9a5161;
+  --color-rosegold: #c48c94;
+  --color-rosegold-light: #d6abb1;
+  --color-rosegold-dark: #a26b73;
+  --color-onion-pink: #8d4a5e;
+  --color-rose-gold: #b76e79;
+  
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: "Playfair Display", Georgia, serif;
+  --font-mono: "JetBrains Mono", monospace;
+}
+
+/* Custom scrollbars for a premium feel */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #faf7f2;
+}
+::-webkit-scrollbar-thumb {
+  background: #c48c94;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #a26b73;
+}
+
+/* Custom visual helper for luxury typography */
+.luxury-heading {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+}
+
+.luxury-sub {
+  font-family: var(--font-sans);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.glass-effect {
+  background: rgba(255, 255, 255, 0.45) !important;
+  backdrop-filter: blur(12px) !important;
+  -webkit-backdrop-filter: blur(12px) !important;
+  border: 1px solid rgba(255, 255, 255, 0.5) !important;
+}
+
+.luxury-serif {
+  font-family: Georgia, 'Times New Roman', serif !important;
+}
+

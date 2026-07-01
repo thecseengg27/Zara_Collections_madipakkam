@@ -1,0 +1,6 @@
+{
+  "name": "Zara Collections",
+  "description": "Premium luxury boutique e-commerce platform for Zara Collections, Madipakkam, Chennai. Implements elegant product listings, wishlist, shopping cart, WhatsApp ordering, and a secure administration panel for inventory control.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
