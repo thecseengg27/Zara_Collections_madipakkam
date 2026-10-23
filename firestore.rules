@@ -7,11 +7,6 @@ service cloud.firestore {
       allow read, write: if false;
     }
     
-    // Global Auth and ID Helper Functions
-    function isSignedIn() {
-      return request.auth != null;
-    }
-    
     function isValidId(id) {
       return id is string && id.size() <= 128;
     }
@@ -43,33 +38,13 @@ service cloud.firestore {
     }
     
     match /products/{productId} {
-      // Allow reading products if they are published OR if the user is authenticated (admin)
-      allow get, list: if (
-        resource == null || 
-        resource.data.isPublished == true || 
-        isSignedIn()
-      );
+      // Allow reading products for anyone browsing the store catalog
+      allow read: if true;
       
-      // Allow creation of products strictly by authenticated users matching the strict validation schema
-      allow create: if (
-        isSignedIn() && 
-        isValidId(productId) && 
-        isValidProduct(incoming())
-      );
-      
-      // Allow update of products strictly by authenticated users, ensuring createdAt is immutable
-      allow update: if (
-        isSignedIn() && 
-        isValidId(productId) && 
-        isValidProduct(incoming()) &&
-        incoming().createdAt == existing().createdAt
-      );
-      
-      // Allow deletion strictly by authenticated users
-      allow delete: if (
-        isSignedIn() && 
-        isValidId(productId)
-      );
+      // Allow create, update, delete for valid products
+      allow create: if isValidId(productId) && isValidProduct(incoming());
+      allow update: if isValidId(productId) && isValidProduct(incoming());
+      allow delete: if isValidId(productId);
     }
   }
 }

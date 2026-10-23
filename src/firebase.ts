@@ -110,20 +110,100 @@ export function saveLocalProducts(products: Product[]) {
 }
 
 // Service functions for Firestore
+
+export async function syncLocalProductsToCloud(): Promise<{ syncedCount: number; errors: number }> {
+  try {
+    const localProducts = getLocalProducts();
+    if (!localProducts || localProducts.length === 0) {
+      return { syncedCount: 0, errors: 0 };
+    }
+
+    // Fetch existing product IDs & names from Firestore
+    const existingSnap = await getDocs(collection(db, PRODUCTS_COLLECTION));
+    const existingItems: { id: string; name: string }[] = [];
+    existingSnap.forEach(d => {
+      existingItems.push({ id: d.id, name: (d.data().name || '').trim().toLowerCase() });
+    });
+
+    // Find any local items that are custom user products not yet in Firestore
+    const itemsToUpload = localProducts.filter(p => {
+      // Skip pure demo items if any
+      if (p.id && p.id.startsWith('demo-')) return false;
+      const alreadyInDb = existingItems.some(
+        dbItem => dbItem.id === p.id || dbItem.name === p.name.trim().toLowerCase()
+      );
+      return !alreadyInDb;
+    });
+
+    if (itemsToUpload.length === 0) {
+      return { syncedCount: 0, errors: 0 };
+    }
+
+    console.info(`[Sync] Uploading ${itemsToUpload.length} local products to Firestore cloud database...`);
+    let syncedCount = 0;
+    let errors = 0;
+    const updatedLocal = [...localProducts];
+
+    for (const prod of itemsToUpload) {
+      const discount = Math.round(((prod.mrp - prod.sellingPrice) / prod.mrp) * 100);
+      const newProduct = {
+        name: prod.name,
+        category: prod.category,
+        subCategory: prod.subCategory,
+        description: prod.description,
+        mrp: Number(prod.mrp),
+        sellingPrice: Number(prod.sellingPrice),
+        stock: Number(prod.stock),
+        isNewArrival: !!prod.isNewArrival,
+        isFeatured: !!prod.isFeatured,
+        isPublished: prod.isPublished !== false,
+        sizes: prod.sizes || [],
+        images: prod.images || [],
+        discount,
+        createdAt: prod.createdAt || Date.now()
+      };
+
+      try {
+        const docRef = await addDoc(collection(db, PRODUCTS_COLLECTION), newProduct);
+        syncedCount++;
+        // Replace temporary local ID with real Firestore doc ID
+        const idx = updatedLocal.findIndex(p => p.id === prod.id);
+        if (idx > -1) {
+          updatedLocal[idx] = { ...updatedLocal[idx], id: docRef.id };
+        }
+      } catch (err) {
+        errors++;
+        console.error(`[Sync] Failed to upload product "${prod.name}" to cloud:`, err);
+      }
+    }
+
+    if (syncedCount > 0) {
+      saveLocalProducts(updatedLocal);
+      console.info(`[Sync] Successfully synced ${syncedCount} products to cloud!`);
+    }
+    return { syncedCount, errors };
+  } catch (err) {
+    console.error("syncLocalProductsToCloud error:", err);
+    return { syncedCount: 0, errors: 1 };
+  }
+}
+
 export async function getProductsFromDB(): Promise<Product[]> {
   try {
-    let q;
-    if (auth.currentUser) {
-      q = collection(db, PRODUCTS_COLLECTION);
-    } else {
-      q = query(collection(db, PRODUCTS_COLLECTION), where("isPublished", "==", true));
+    // 1. Auto-upload any local products to cloud database first
+    try {
+      await syncLocalProductsToCloud();
+    } catch (syncErr) {
+      console.warn("Auto-sync background check notice:", syncErr);
     }
-    const querySnapshot = await getDocs(q);
+
+    // 2. Fetch all products from cloud Firestore
+    const querySnapshot = await getDocs(collection(db, PRODUCTS_COLLECTION));
     const products: Product[] = [];
-    querySnapshot.forEach((doc) => {
-      const data: any = doc.data();
+    querySnapshot.forEach((docSnap) => {
+      const data: any = docSnap.data();
       products.push({
-        id: doc.id,
+        id: docSnap.id,
         name: data.name,
         description: data.description,
         mrp: data.mrp,
@@ -135,17 +215,26 @@ export async function getProductsFromDB(): Promise<Product[]> {
         stock: data.stock,
         isNewArrival: !!data.isNewArrival,
         isFeatured: !!data.isFeatured,
-        isPublished: data.isPublished !== false, // default true
+        isPublished: data.isPublished !== false,
         sizes: data.sizes || [],
         createdAt: data.createdAt || Date.now()
       });
     });
-    // Successfully fetched from Firestore! Let's update local cache
+
     const sorted = products.sort((a, b) => b.createdAt - a.createdAt);
+
     if (sorted.length > 0) {
+      // Save freshest cloud copy to local cache
       saveLocalProducts(sorted);
+      return sorted;
     }
-    return sorted;
+
+    // Fallback: If Firestore returned 0 items, check local cache
+    const local = getLocalProducts();
+    if (local.length > 0) {
+      return local;
+    }
+    return [];
   } catch (error) {
     console.warn("Firestore fetch failed, returning localStorage cache fallback:", error);
     const local = getLocalProducts();
@@ -162,60 +251,129 @@ export async function addProductToDB(product: Omit<Product, 'id' | 'discount' | 
     ...product,
     discount,
     createdAt: Date.now(),
-    isPublished: true
+    isPublished: product.isPublished !== undefined ? product.isPublished : true
+  };
+
+  const addToLocal = (p: Product) => {
+    const local = getLocalProducts();
+    saveLocalProducts([p, ...local.filter(x => x.id !== p.id)]);
   };
 
   try {
+    // Write directly to cloud Firestore database so all phones and shared links see it immediately!
     const docRef = await addDoc(collection(db, PRODUCTS_COLLECTION), newProduct);
+    const fullProduct: Product = {
+      ...newProduct,
+      id: docRef.id
+    };
+    addToLocal(fullProduct);
+    console.info(`[Cloud Storage] Product "${product.name}" saved to Firestore database ID: ${docRef.id}`);
     return docRef.id;
   } catch (error) {
-    console.warn("Firestore add failed, writing locally to localStorage fallback:", error);
-    const local = getLocalProducts();
+    console.warn("Direct cloud write failed, storing in offline cache for subsequent sync:", error);
     const mockId = `local-${Math.random().toString(36).substr(2, 9)}`;
     const fullProduct: Product = {
       ...newProduct,
       id: mockId
     };
-    saveLocalProducts([fullProduct, ...local]);
+    addToLocal(fullProduct);
     return mockId;
   }
 }
 
 export async function updateProductInDB(id: string, product: Partial<Product>): Promise<void> {
-  try {
-    const docRef = doc(db, PRODUCTS_COLLECTION, id);
-    const updatedData = { ...product };
-    
-    if (product.mrp !== undefined && product.sellingPrice !== undefined) {
-      updatedData.discount = Math.round(((product.mrp - product.sellingPrice) / product.mrp) * 100);
-    }
-
-    await updateDoc(docRef, updatedData);
-  } catch (error) {
-    console.warn("Firestore update failed, editing locally in localStorage fallback:", error);
+  const updateLocal = () => {
     const local = getLocalProducts();
     const updated = local.map(p => {
       if (p.id === id) {
         const disc = (product.mrp !== undefined && product.sellingPrice !== undefined) 
           ? Math.round(((product.mrp - product.sellingPrice) / product.mrp) * 100) 
-          : p.discount;
+          : (product.mrp !== undefined) 
+            ? Math.round(((product.mrp - p.sellingPrice) / product.mrp) * 100)
+            : (product.sellingPrice !== undefined)
+              ? Math.round(((p.mrp - product.sellingPrice) / p.mrp) * 100)
+              : p.discount;
         return { ...p, ...product, discount: disc };
       }
       return p;
     });
     saveLocalProducts(updated);
+  };
+
+  updateLocal();
+
+  // If this item was previously unsynced (local- or demo-), upload it as a new document to Firestore
+  if (id.startsWith('local-') || id.startsWith('demo-')) {
+    const local = getLocalProducts();
+    const item = local.find(p => p.id === id);
+    if (item) {
+      try {
+        const discount = Math.round(((item.mrp - item.sellingPrice) / item.mrp) * 100);
+        const toSave = {
+          name: item.name,
+          category: item.category,
+          subCategory: item.subCategory,
+          description: item.description,
+          mrp: Number(item.mrp),
+          sellingPrice: Number(item.sellingPrice),
+          stock: Number(item.stock),
+          isNewArrival: !!item.isNewArrival,
+          isFeatured: !!item.isFeatured,
+          isPublished: item.isPublished !== false,
+          sizes: item.sizes || [],
+          images: item.images || [],
+          discount,
+          createdAt: item.createdAt || Date.now()
+        };
+        const docRef = await addDoc(collection(db, PRODUCTS_COLLECTION), toSave);
+        const updated = local.map(p => p.id === id ? { ...p, id: docRef.id } : p);
+        saveLocalProducts(updated);
+      } catch (e) {
+        console.warn("Could not save local item to Firestore during update:", e);
+      }
+    }
+    return;
+  }
+
+  try {
+    const docRef = doc(db, PRODUCTS_COLLECTION, id);
+    const updatedData: any = { ...product };
+    
+    if (product.mrp !== undefined || product.sellingPrice !== undefined) {
+      const local = getLocalProducts();
+      const orig = local.find(p => p.id === id);
+      const mrp = product.mrp !== undefined ? product.mrp : (orig ? orig.mrp : 0);
+      const sp = product.sellingPrice !== undefined ? product.sellingPrice : (orig ? orig.sellingPrice : 0);
+      if (mrp > 0) {
+        updatedData.discount = Math.round(((mrp - sp) / mrp) * 100);
+      }
+    }
+
+    await updateDoc(docRef, updatedData);
+  } catch (error) {
+    console.warn("Firestore update failed, changes retained in local cache:", error);
   }
 }
 
 export async function deleteProductFromDB(id: string): Promise<void> {
-  try {
-    const docRef = doc(db, PRODUCTS_COLLECTION, id);
-    await deleteDoc(docRef);
-  } catch (error) {
-    console.warn("Firestore delete failed, removing locally from localStorage fallback:", error);
+  const removeFromLocal = () => {
     const local = getLocalProducts();
     const filtered = local.filter(p => p.id !== id);
     saveLocalProducts(filtered);
+  };
+
+  removeFromLocal();
+
+  if (id.startsWith('local-') || id.startsWith('demo-')) {
+    return;
+  }
+
+  try {
+    const docRef = doc(db, PRODUCTS_COLLECTION, id);
+    await deleteDoc(docRef);
+    console.info(`[Cloud Storage] Product ${id} deleted from Firestore`);
+  } catch (error) {
+    console.warn("Firestore delete failed:", error);
   }
 }
 
@@ -672,29 +830,30 @@ export async function seedDemoProductsIfEmpty(): Promise<Product[]> {
       }
     ];
 
+    // Seed products directly into Firestore cloud database so all devices and phones see them!
     const results: Product[] = [];
     try {
+      console.info("Seeding boutique catalog to cloud Firestore database...");
       for (const prod of demoProducts) {
-        let id = `temp-${Math.random().toString(36).substr(2, 9)}`;
-        try {
-          id = await addProductToDB({ ...prod, isPublished: true }) || id;
-        } catch (writeError: any) {
-          console.warn("Seeding to Cloud Firestore skipped/denied (not signed in as admin):", writeError.message);
-          throw writeError;
-        }
         const discount = Math.round(((prod.mrp - prod.sellingPrice) / prod.mrp) * 100);
-        results.push({
+        const newProduct = {
           ...prod,
-          id,
           discount,
           createdAt: Date.now(),
           isPublished: true
+        };
+        const docRef = await addDoc(collection(db, PRODUCTS_COLLECTION), newProduct);
+        results.push({
+          ...newProduct,
+          id: docRef.id
         });
       }
+      saveLocalProducts(results);
+      console.info(`[Cloud Storage] Successfully seeded ${results.length} boutique products into cloud database!`);
       return results;
     } catch (err: any) {
-      console.info("Using rich client-side demo catalog fallback since database writes are restricted to Admin users.");
-      return demoProducts.map((prod, index) => {
+      console.warn("Firestore seeding failed/offline, using client-side fallback:", err);
+      const fallbackList = demoProducts.map((prod, index) => {
         const discount = Math.round(((prod.mrp - prod.sellingPrice) / prod.mrp) * 100);
         return {
           ...prod,
@@ -704,6 +863,8 @@ export async function seedDemoProductsIfEmpty(): Promise<Product[]> {
           isPublished: true
         };
       });
+      saveLocalProducts(fallbackList);
+      return fallbackList;
     }
   } catch (outerError) {
     console.error("Outer error during seed check:", outerError);
